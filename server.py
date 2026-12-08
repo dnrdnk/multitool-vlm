@@ -39,6 +39,12 @@ DEFAULT_SYSTEM = "ocr"
 llama_proc = None
 
 
+def check_models():
+    """Проверяет наличие файлов моделей и возвращает список недостающих."""
+    missing = [p.name for p in (MODEL, MMPROJ) if not p.is_file()]
+    return missing
+
+
 def llama_healthy():
     try:
         with urllib.request.urlopen(f"http://{HOST}:{LLAMA_PORT}/health", timeout=3) as r:
@@ -51,6 +57,12 @@ def start_llama():
     global llama_proc
     if llama_healthy():
         return
+    missing = check_models()
+    if missing:
+        raise RuntimeError(
+            "Не найдены файлы моделей в папке 'models/': " + ", ".join(missing) +
+            ". Скачайте их туда — инструкция и ссылки в README, раздел «Загрузка моделей»."
+        )
     log = open(APP_DIR / "llama-server.log", "ab")
     cmd = [
         str(LLAMA_BIN), "-m", str(MODEL), "--mmproj", str(MMPROJ),
