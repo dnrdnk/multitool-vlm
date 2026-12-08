@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="120">
+  <rect width="512" height="120" fill="white"/>
+  <text x="15" y="88" font-size="72" font-family="Helvetica" font-weight="bold" fill="black">HELLO 12345</text>
+</svg>
