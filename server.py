@@ -27,6 +27,9 @@ HOST = "127.0.0.1"
 MODEL = MODELS_DIR / "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
 MMPROJ = MODELS_DIR / "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"
 
+# Визуальные проекторы (mmproj) не являются отдельными моделями выбора
+MMPROJ_PREFIXES = ("mmproj", "clip", "mtmd")
+
 # Готовые системные промпты
 SYSTEM_PROMPTS = {
     "ocr": "Ты — точный OCR-движок. Распознай весь текст на изображении и выведи его дословно, ничего не добавляя и не пересказывая.",
@@ -38,13 +41,89 @@ SYSTEM_PROMPTS = {
 }
 DEFAULT_SYSTEM = "ocr"
 
+LOGS_DIR = APP_DIR / "logs"
+
+
+class SessionLogger:
+    """Сохраняет анализируемую картинку и полный лог диалога в logs/YYYY-MM-DD_NNN/."""
+
+    def __init__(self):
+        self.session_dir = None
+        self.log_path = None
+        self._active = False
+
+    def start(self, image_b64=None, ext="jpg"):
+        """Создаёт папку сессии с картинкой и пустым файлом лога."""
+        if self._active:
+            return
+        today = time.strftime("%Y-%m-%d")
+        n = 1
+        while (LOGS_DIR / f"{today}_{n:03d}").exists():
+            n += 1
+        self.session_dir = LOGS_DIR / f"{today}_{n:03d}"
+        self.session_dir.mkdir(parents=True, exist_ok=True)
+        if image_b64:
+            try:
+                (self.session_dir / f"input.{ext}").write_bytes(base64.b64decode(image_b64))
+            except Exception:
+                pass  # картинка не критична, лог важнее
+        self.log_path = self.session_dir / "session.txt"
+        self.log_path.write_text("", encoding="utf-8")
+        self._write("=== SESSION START ===")
+        self._active = True
+        return self.session_dir
+
+    def _write(self, text):
+        if self.log_path:
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(text + "\n")
+
+    def add(self, role, text):
+        t = time.strftime("%H:%M:%S")
+        self._write(f"[{t}] {role.upper()}\n{text}\n")
+
+    @property
+    def active(self):
+        return self._active
+
+    def stop(self):
+        self._active = False
+
+
+session_logger = SessionLogger()
 llama_proc = None
+
+# Выбранная модель (имя файла .gguf в models/). По умолчанию — основная.
+selected_model = MODEL.name
 
 
 def check_models():
     """Проверяет наличие файлов моделей и возвращает список недостающих."""
     missing = [p.name for p in (MODEL, MMPROJ) if not p.is_file()]
     return missing
+
+
+def list_models():
+    """Список выбираемых моделей: все .gguf в models/, кроме визуальных проекторов."""
+    if not MODELS_DIR.is_dir():
+        return []
+    result = []
+    for f in sorted(MODELS_DIR.glob("*.gguf")):
+        lower = f.name.lower()
+        if lower.startswith(MMPROJ_PREFIXES):
+            continue
+        result.append(f.name)
+    return result
+
+
+def find_mmproj(model_name):
+    """Подбирает mmproj для заданной модели по схожему имени."""
+    base = Path(model_name).stem.lower()
+    for f in sorted(MODELS_DIR.glob("*.gguf")):
+        lower = f.name.lower()
+        if lower.startswith(MMPROJ_PREFIXES) and base[:6] in lower:
+            return f.name
+    return None
 
 
 def llama_healthy():
@@ -59,7 +138,12 @@ def start_llama():
     global llama_proc
     if llama_healthy():
         return
-    missing = check_models()
+    model_path = MODELS_DIR / selected_model
+    if not model_path.is_file():
+        raise RuntimeError(f"Файл модели '{selected_model}' не найден в 'models/'")
+    mmproj_name = find_mmproj(selected_model) or MMPROJ.name
+    mmproj_path = MODELS_DIR / mmproj_name
+    missing = [p.name for p in (model_path, mmproj_path) if not p.is_file()]
     if missing:
         raise RuntimeError(
             "Не найдены файлы моделей в папке 'models/': " + ", ".join(missing) +
@@ -67,7 +151,7 @@ def start_llama():
         )
     log = open(APP_DIR / "llama-server.log", "ab")
     cmd = [
-        str(LLAMA_BIN), "-m", str(MODEL), "--mmproj", str(MMPROJ),
+        str(LLAMA_BIN), "-m", str(model_path), "--mmproj", str(mmproj_path),
         "--host", HOST, "--port", str(LLAMA_PORT), "-c", "4096",
         "-ngl", "0", "--image-min-tokens", "256", "--image-max-tokens", "512",
     ]
@@ -80,14 +164,33 @@ def start_llama():
     raise RuntimeError("llama-server не поднялся. Лог: llmr/server llama-server.log")
 
 
+def set_model(name):
+    """Устанавливает активную модель. Доступно только до старта диалога."""
+    global selected_model, llama_proc
+    if session_logger.active:
+        raise RuntimeError("Нельзя сменить модель после начала диалога. Сначала начните новую сессию.")
+    if name not in list_models():
+        raise RuntimeError(f"Модель '{name}' недоступна в models/.")
+    selected_model = name
+    # если llama-server уже запущен с другой моделью — перезапускаем
+    if llama_proc and llama_proc.poll() is None:
+        llama_proc.terminate()
+        llama_proc.wait()
+        llama_proc = None
+    return {"model": selected_model}
+
+
 def chat(image_b64=None, text="", system_key="ocr", max_tokens=300, temperature=0.1):
     start_llama()
     content = []
+    user_prompt = text or "Что на этом изображении?"
+    # фиксируем запрос в логе сессии
+    session_logger.add("user", user_prompt)
     if system_key and system_key in SYSTEM_PROMPTS:
         content.append({"type": "text", "text": SYSTEM_PROMPTS[system_key] + "\n"})
     if image_b64:
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}})
-    content.append({"type": "text", "text": text or "Что на этом изображении?"})
+    content.append({"type": "text", "text": user_prompt})
     payload = {
         "messages": [{"role": "user", "content": content}],
         "max_tokens": max_tokens,
@@ -100,7 +203,9 @@ def chat(image_b64=None, text="", system_key="ocr", max_tokens=300, temperature=
     )
     with urllib.request.urlopen(req, timeout=300) as r:
         data = json.loads(r.read().decode())
-    return data["choices"][0]["message"]["content"]
+    result = data["choices"][0]["message"]["content"]
+    session_logger.add("assistant", result)
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -126,6 +231,17 @@ class Handler(BaseHTTPRequestHandler):
             self._index()
         elif self.path == "/api/prompts":
             self._send(200, {"prompts": SYSTEM_PROMPTS, "default": DEFAULT_SYSTEM})
+        elif self.path == "/api/session":
+            self._send(200, {
+                "active": session_logger.active,
+                "dir": str(session_logger.session_dir) if session_logger.session_dir else None,
+            })
+        elif self.path == "/api/models":
+            self._send(200, {
+                "models": list_models(),
+                "current": selected_model,
+                "locked": session_logger.active,
+            })
         elif self.path.startswith("/static/"):
             name = Path(self.path.split("/", 2)[2]).name
             f = APP_DIR / "static" / name
@@ -137,6 +253,33 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path == "/api/models":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                name = body.get("model")
+                if not name:
+                    self._send(400, {"error": "Не указана модель"})
+                    return
+                res = set_model(name)
+                self._send(200, res)
+            except Exception as e:
+                self._send(500, {"error": str(e)})
+            return
+
+        if self.path == "/api/session/start":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(length) or b"{}")
+                image_b64 = body.get("image")
+                ext = body.get("ext", "jpg")
+                d = session_logger.start(image_b64, ext)
+                self._send(200, {"dir": str(d) if d else None, "active": session_logger.active})
+                return
+            except Exception as e:
+                self._send(500, {"error": str(e)})
+                return
+
         if self.path != "/api/chat":
             self._send(404, {"error": "not found"})
             return
@@ -150,8 +293,11 @@ class Handler(BaseHTTPRequestHandler):
             temperature = float(body.get("temperature", 0.1))
             if not image_b64:
                 raise ValueError("Нет изображения")
+            # если сессия ещё не начата — стартуем её с этой картинкой
+            if not session_logger.active:
+                session_logger.start(image_b64, ext="jpg")
             result = chat(image_b64, text, system_key, max_tokens, temperature)
-            self._send(200, {"content": result})
+            self._send(200, {"content": result, "session_dir": str(session_logger.session_dir)})
         except Exception as e:
             self._send(500, {"error": str(e)})
 

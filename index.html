@@ -78,6 +78,14 @@
     </div>
 
     <div class="field">
+      <label>Модель</label>
+      <select id="model" disabled>
+        <option value="">Загрузка…</option>
+      </select>
+      <div class="hint" id="modelHint">Выбирается до начала диалога.</div>
+    </div>
+
+    <div class="field">
       <label>Пользовательский вопрос (необязательно)</label>
       <textarea id="q" placeholder="Например: какой товар и его характеристики видны на схеме?"></textarea>
     </div>
@@ -125,6 +133,46 @@ async function loadPrompts(){
   }catch(e){ $('#status').textContent = 'Не удалось получить системные промпты'; }
 }
 loadPrompts();
+
+// загрузка списка моделей
+async function loadModels(){
+  try{
+    const r = await fetch('/api/models');
+    const d = await r.json();
+    const sel = $('#model');
+    sel.innerHTML = '';
+    if(!d.models.length){
+      sel.innerHTML = '<option>Нет моделей в /models</option>';
+      return;
+    }
+    for(const m of d.models){
+      const o = document.createElement('option');
+      o.value = m; o.textContent = m;
+      if(m === d.current) o.selected = true;
+      sel.appendChild(o);
+    }
+    sel.disabled = d.locked || false;
+    if(d.locked) $('#modelHint').textContent = 'Диалог идёт — модель заблокирована.';
+  }catch(e){ $('#modelHint').textContent = 'Не удалось загрузить список моделей'; }
+}
+loadModels();
+
+// смена модели
+$('#model').addEventListener('change', async () => {
+  const name = $('#model').value;
+  try{
+    const r = await fetch('/api/models', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({model: name})
+    });
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error || 'Ошибка');
+    $('#modelHint').textContent = 'Модель: ' + (d.model || name);
+  }catch(e){
+    $('#modelHint').textContent = 'Ошибка смены: ' + e.message;
+    loadModels();
+  }
+});
 
 // drag&drop и выбор файла
 const drop = $('#drop'), file = $('#file');
@@ -181,8 +229,18 @@ async function run(){
     const d = await r.json();
     const sec = Math.round((Date.now()-t0)/1000);
     if(!r.ok) throw new Error(d.error || 'Ошибка сервера');
+    // после первого успешного запроса блокируем выбор модели
+    if(!window._locked){
+      window._locked = true;
+      $('#model').disabled = true;
+      $('#modelHint').textContent = 'Диалог идёт — модель заблокирована.';
+    }
     addMsg('assistant', d.content, sec + ' сек · ' + $('#system').value);
     $('#status').textContent = 'Готово · ' + sec + ' сек';
+    if(d.session_dir && !window._sessionShown){
+      window._sessionShown = true;
+      $('#status').textContent += ' · лог: ' + d.session_dir;
+    }
   }catch(e){
     addMsg('err', 'Ошибка: ' + e.message);
     $('#status').textContent = 'Ошибка';
