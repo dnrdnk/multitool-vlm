@@ -152,8 +152,8 @@ def start_llama():
     log = open(APP_DIR / "llama-server.log", "ab")
     cmd = [
         str(LLAMA_BIN), "-m", str(model_path), "--mmproj", str(mmproj_path),
-        "--host", HOST, "--port", str(LLAMA_PORT), "-c", "4096",
-        "-ngl", "0", "--image-min-tokens", "256", "--image-max-tokens", "512",
+        "--host", HOST, "--port", str(LLAMA_PORT), "-c", "2048",
+        "-np", "1", "-ngl", "0", "--image-min-tokens", "256", "--image-max-tokens", "512",
     ]
     llama_proc = subprocess.Popen(cmd, stdout=log, stderr=log)
     # ждём готовности (до 90 сек — на этом железе кодирование медленное)
