@@ -86,3 +86,21 @@ cmake --build build-cpu --target llama-server -j2
 
 `POST /api/chat` — принимает JSON: `image` (base64 JPEG/PNG), `text`,
 `system`, `max_tokens`, `temperature`. Возвращает `{ "content": "..." }`.
+
+## Перенос на другой компьютер
+
+Репозиторий содержит только код и тестовые сэмплы — без моделей и исходников
+llama.cpp (они за `.gitignore`, так репозиторий лёгкий). На новом компьютере:
+
+```bash
+# 1. Распаковать репозиторий (архив .tar.gz / git clone)
+# 2. Скачать модели в models/ — см. «Загрузка моделей»
+# 3. Собрать llama.cpp (без Metal для старых Intel Mac):
+cmake -B build-cpu -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=OFF
+cmake --build build-cpu --target llama-server -j2
+# 4. Запустить:
+python3 server.py          # → http://127.0.0.1:8000
+```
+
+Нужен только Python 3 (стандартная библиотека) и CMake для сборки llama.cpp;
+внешних пакетов бэкенд не требует.
