@@ -53,9 +53,10 @@ class SessionLogger:
         self._active = False
 
     def start(self, image_b64=None, ext="jpg"):
-        """Создаёт папку сессии с картинкой и пустым файлом лога."""
-        if self._active:
-            return
+        """Создаёт папку сессии с картинкой и файлом лога. Есть активная сессия — возвращается как есть."""
+        if self._active and self.session_dir and self.session_dir.exists():
+            return self.session_dir
+        self._active = False
         today = time.strftime("%Y-%m-%d")
         n = 1
         while (LOGS_DIR / f"{today}_{n:03d}").exists():
@@ -68,15 +69,25 @@ class SessionLogger:
             except Exception:
                 pass  # картинка не критична, лог важнее
         self.log_path = self.session_dir / "session.txt"
-        self.log_path.write_text("", encoding="utf-8")
-        self._write("=== SESSION START ===")
+        try:
+            self.log_path.write_text("", encoding="utf-8")
+            self._write("=== SESSION START ===")
+        except Exception:
+            self.log_path = None  # лог недоступен — не блокируем запрос
         self._active = True
         return self.session_dir
 
     def _write(self, text):
-        if self.log_path:
+        if not self.log_path:
+            return
+        try:
+            # если директория/файл были удалены — пересоздаём (отказоустойчивость)
+            if not self.log_path.parent.exists():
+                self.log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.log_path, "a", encoding="utf-8") as f:
                 f.write(text + "\n")
+        except Exception:
+            pass  # сбой лога не должен останавливать работу
 
     def add(self, role, text):
         t = time.strftime("%H:%M:%S")
@@ -293,9 +304,8 @@ class Handler(BaseHTTPRequestHandler):
             temperature = float(body.get("temperature", 0.1))
             if not image_b64:
                 raise ValueError("Нет изображения")
-            # если сессия ещё не начата — стартуем её с этой картинкой
-            if not session_logger.active:
-                session_logger.start(image_b64, ext="jpg")
+            # гарантируем существующую папку сессии (пересоздаст, если была удалена)
+            session_logger.start(image_b64, ext="jpg")
             result = chat(image_b64, text, system_key, max_tokens, temperature)
             self._send(200, {"content": result, "session_dir": str(session_logger.session_dir)})
         except Exception as e:
