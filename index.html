@@ -41,6 +41,14 @@
     display:flex;align-items:center;justify-content:center;gap:8px}
   .btn:hover{filter:brightness(1.1)}
   .btn:disabled{opacity:.5;cursor:not-allowed}
+  .stopbtn{
+    --stop:#e53935; width:44px;height:44px;border:none;border-radius:10px;cursor:pointer;
+    background:radial-gradient(circle at 30% 25%,#ff6b62,var(--stop) 55%,#b71c1c);
+    box-shadow:inset 0 2px 3px rgba(255,255,255,.35), inset 0 -3px 6px rgba(0,0,0,.4), 0 2px 6px rgba(0,0,0,.4);
+    display:flex;align-items:center;justify-content:center;padding:0;transition:transform .1s}
+  .stopbtn span{width:14px;height:14px;border-radius:2px;background:#fff;box-shadow:inset 0 -2px 2px rgba(0,0,0,.25)}
+  .stopbtn:hover{transform:scale(1.06)}
+  .stopbtn:active{transform:scale(.96)}
   #status{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px}
   #status .ld{display:inline-block;width:12px;height:12px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
@@ -108,6 +116,7 @@
     </div>
 
     <button class="btn" id="send">Распознать</button>
+    <button class="stopbtn" id="stop" title="Остановить сервер"><span></span></button>
     <div id="status">Ожидание изображения</div>
     <div class="hint">Занимает локальные ресурсы. Первый запрос на этом железе может занять 1–3 минуты.</div>
   </aside>
@@ -348,6 +357,18 @@ async function run(){
   }
 }
 $('#send').addEventListener('click', run);
+$('#stop').addEventListener('click', async () => {
+  const btn = $('#stop');
+  btn.disabled = true;
+  $('#status').textContent = 'Останавливаю сервер…';
+  try{
+    await fetch('/api/shutdown', {method:'POST'});
+    $('#status').textContent = 'Сервер остановлен. Страницу можно закрыть.';
+  }catch(e){
+    $('#status').textContent = 'Сервер остановлен. Страницу можно закрыть.';
+    btn.disabled = false;
+  }
+});
 $('#sendQ').addEventListener('click', () => { $('#q').value = $('#quick').value; run(); });
 $('#quick').addEventListener('keydown', e => { if(e.key==='Enter'){ $('#q').value = $('#quick').value; run(); }});
 </script>

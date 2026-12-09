@@ -312,6 +312,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path == "/api/shutdown":
+            try:
+                self._send(200, {"status": "stopping"})
+            except Exception:
+                pass
+            # завершаем сервер в отдельном потоке после отправки ответа
+            import threading
+            threading.Thread(target=shutdown_all, daemon=True).start()
+            return
+
         if self.path == "/api/models":
             try:
                 length = int(self.headers.get("Content-Length", 0))
@@ -381,7 +391,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+_httpd = None
+
+
+def shutdown_all():
+    """Останавливает llama-server и веб-сервер приложения."""
+    global llama_proc
+    if llama_proc and llama_proc.poll() is None:
+        try:
+            llama_proc.terminate()
+            llama_proc.wait(timeout=5)
+        except Exception:
+            pass
+        llama_proc = None
+    if _httpd:
+        try:
+            _httpd.shutdown()
+        except Exception:
+            pass
+
+
 def main():
+    global _httpd
     # стартуем llama-server асинхронно (первый запрос уже подождёт)
     try:
         start_llama()
@@ -390,6 +421,7 @@ def main():
         print(f"Предупреждение: {e}")
 
     httpd = ThreadingHTTPServer((HOST, APP_PORT), Handler)
+    _httpd = httpd
     print(f"Веб-интерфейс: http://{HOST}:{APP_PORT}  (Ctrl+C для выхода)")
     try:
         httpd.serve_forever()
