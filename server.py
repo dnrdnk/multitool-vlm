@@ -51,12 +51,16 @@ class SessionLogger:
         self.session_dir = None
         self.log_path = None
         self._active = False
+        self.tokens_prompt = 0
+        self.tokens_completion = 0
 
     def start(self, image_b64=None, ext="jpg"):
         """Создаёт папку сессии с картинкой и файлом лога. Есть активная сессия — возвращается как есть."""
         if self._active and self.session_dir and self.session_dir.exists():
             return self.session_dir
         self._active = False
+        self.tokens_prompt = 0
+        self.tokens_completion = 0
         today = time.strftime("%Y-%m-%d")
         n = 1
         while (LOGS_DIR / f"{today}_{n:03d}").exists():
@@ -191,11 +195,16 @@ def set_model(name):
     return {"model": selected_model}
 
 
-def chat(image_b64=None, text="", system_key="ocr", max_tokens=300, temperature=0.1):
+def chat_stream(image_b64=None, text="", system_key="ocr", max_tokens=300, temperature=0.1):
+    """Генератор: стримит токены ответа и в конце отдаёт dict с метриками.
+    Каждый элемент — (event, data):
+      event='delta' -> data='текст порции'
+      event='usage' -> data={'tps':..,'prompt_tokens':..,'completion_tokens':..}
+      event='done'  -> data=None
+    """
     start_llama()
     content = []
     user_prompt = text or "Что на этом изображении?"
-    # фиксируем запрос в логе сессии
     session_logger.add("user", user_prompt)
     if system_key and system_key in SYSTEM_PROMPTS:
         content.append({"type": "text", "text": SYSTEM_PROMPTS[system_key] + "\n"})
@@ -206,17 +215,56 @@ def chat(image_b64=None, text="", system_key="ocr", max_tokens=300, temperature=
         "messages": [{"role": "user", "content": content}],
         "max_tokens": max_tokens,
         "temperature": temperature,
+        "stream": True,
     }
     req = urllib.request.Request(
         f"http://{HOST}:{LLAMA_PORT}/v1/chat/completions",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=300) as r:
-        data = json.loads(r.read().decode())
-    result = data["choices"][0]["message"]["content"]
+    result_parts = []
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
+    tps = None
+    with urllib.request.urlopen(req, timeout=600) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+            except Exception:
+                continue
+            # токен ответа
+            delta = chunk.get("choices", [{}])[0].get("delta", {})
+            piece = delta.get("content", "")
+            if piece:
+                result_parts.append(piece)
+                yield ("delta", piece)
+            # метрики кумулятивно
+            if "usage" in chunk and chunk["usage"]:
+                u = chunk["usage"]
+                usage["prompt_tokens"] = max(usage["prompt_tokens"], u.get("prompt_tokens", 0))
+                usage["completion_tokens"] = max(usage["completion_tokens"], u.get("completion_tokens", 0))
+            if "timings" in chunk and chunk["timings"]:
+                tps = chunk["timings"].get("predicted_per_second", tps)
+
+    result = "".join(result_parts)
     session_logger.add("assistant", result)
-    return result
+    # накапливаем счётчик бюджета сессии
+    session_logger.tokens_prompt += usage["prompt_tokens"]
+    session_logger.tokens_completion += usage["completion_tokens"]
+    yield ("usage", {
+        "tps": round(tps, 1) if tps else None,
+        "prompt_tokens": usage["prompt_tokens"],
+        "completion_tokens": usage["completion_tokens"],
+        "session_prompt_tokens": session_logger.tokens_prompt,
+        "session_completion_tokens": session_logger.tokens_completion,
+        "session_dir": str(session_logger.session_dir) if session_logger.session_dir else None,
+    })
+    yield ("done", None)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -306,10 +354,27 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Нет изображения")
             # гарантируем существующую папку сессии (пересоздаст, если была удалена)
             session_logger.start(image_b64, ext="jpg")
-            result = chat(image_b64, text, system_key, max_tokens, temperature)
-            self._send(200, {"content": result, "session_dir": str(session_logger.session_dir)})
+            self._stream_chat(image_b64, text, system_key, max_tokens, temperature)
         except Exception as e:
             self._send(500, {"error": str(e)})
+
+    def _stream_chat(self, image_b64, text, system_key, max_tokens, temperature):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        try:
+            for event, data in chat_stream(image_b64, text, system_key, max_tokens, temperature):
+                if event == "delta":
+                    self.wfile.write(("data: " + json.dumps({"delta": data}, ensure_ascii=False) + "\n\n").encode())
+                elif event == "usage":
+                    self.wfile.write(("data: " + json.dumps({"usage": data}, ensure_ascii=False) + "\n\n").encode())
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except BrokenPipeError:
+            pass  # клиент закрыл соединение
 
     def do_OPTIONS(self):
         self.send_response(204)

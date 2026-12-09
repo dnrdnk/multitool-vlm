@@ -60,6 +60,10 @@
   .msg.assistant code{background:rgba(255,255,255,.08);border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:12px;font-family:ui-monospace,Menlo,monospace}
   .msg.assistant strong{color:#fff}
   .msg.assistant em{opacity:.9}
+  .msg.assistant.thinking{color:var(--muted);font-style:italic}
+  .progwrap{max-width:70%;align-self:flex-start;width:60%;margin-top:-8px}
+  .progbar{height:6px;background:var(--panel2);border-radius:4px;overflow:hidden;border:1px solid var(--border)}
+  .progbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .1s ease}
   .composer{display:flex;gap:10px;padding:14px 20px;border-top:1px solid var(--border);background:var(--panel)}
   .composer input{flex:1}
   .composer .btn{width:auto;padding:11px 20px}
@@ -261,32 +265,82 @@ async function run(){
   btn.disabled = true; btnQ.disabled = true;
   const uq = $('#q').value.trim();
   addMsg('user', uq || 'Распознай/опиши изображение');
-  $('#status').innerHTML = '<span class="ld"></span> Обработка… может занять 1–3 мин';
+
+  // висящая карточка «обработка» прямо в чате + прогресс-бар
+  const chat = $('#chat');
+  const thinking = document.createElement('div');
+  thinking.className = 'msg assistant thinking';
+  thinking.innerHTML = '<span class="ld"></span>&nbsp;Модель обрабатывает…';
+  chat.appendChild(thinking);
+  const progWrap = document.createElement('div');
+  progWrap.className = 'progwrap';
+  progWrap.innerHTML = '<div class="progbar"><i></i></div>';
+  chat.appendChild(progWrap);
+  chat.scrollTop = chat.scrollHeight;
+
+  const maxT = parseInt($('#maxT').value)||300;
+  $('#status').innerHTML = '<span class="ld"></span> Обработка…';
   const t0 = Date.now();
+  let acc = '';
+  const metaEls = [];
   try{
     const r = await fetch('/api/chat', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
         image: imageB64, text: uq, system: $('#system').value,
-        max_tokens: parseInt($('#maxT').value)||300, temperature: parseFloat($('#temp').value)||0.1
+        max_tokens: maxT, temperature: parseFloat($('#temp').value)||0.1
       })
     });
-    const d = await r.json();
+    if(!r.ok){ let e='Ошибка сервера'; try{ e=(await r.json()).error||e; }catch(_){} throw new Error(e); }
+    if(!r.body) throw new Error('Стриминг не поддерживается');
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while(true){
+      const {done, value} = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, {stream:true});
+      // прогресс по байтам к макс. числу токенов (индикативно)
+      const pct = maxT>0 ? Math.min(100, Math.round((acc.length/12000)*100)) : 0;
+      const bar = progWrap.querySelector('.progbar i');
+      if(bar) bar.style.width = pct + '%';
+      let idx;
+      while((idx = buf.indexOf('\n\n')) !== -1){
+        const chunk = buf.slice(0, idx); buf = buf.slice(idx+2);
+        const line = chunk.trim();
+        if(!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if(payload === '[DONE]') continue;
+        let obj; try{ obj = JSON.parse(payload); }catch(_){ continue; }
+        if(obj.delta){
+          acc += obj.delta;
+          thinking.classList.remove('thinking');
+          thinking.className = 'msg assistant';
+          thinking.innerHTML = renderMd(acc);
+          chat.scrollTop = chat.scrollHeight;
+        } else if(obj.usage){
+          metaEls.push(obj.usage);
+        }
+      }
+    }
     const sec = Math.round((Date.now()-t0)/1000);
-    if(!r.ok) throw new Error(d.error || 'Ошибка сервера');
-    // после первого успешного запроса блокируем выбор модели
-    if(!window._locked){
-      window._locked = true;
-      $('#model').disabled = true;
-      $('#modelHint').textContent = 'Диалог идёт — модель заблокирована.';
-    }
-    addMsg('assistant', d.content, sec + ' сек · ' + $('#system').value);
+    // убираем прогресс-бар, финальные метрики
+    progWrap.remove();
+    if(!window._locked){ window._locked=true; $('#model').disabled=true; $('#modelHint').textContent='Диалог идёт — модель заблокирована.'; }
+    const u = metaEls[metaEls.length-1] || {};
+    const tps = u.tps != null ? u.tps + ' ток/с' : '—';
+    const reqTokens = (u.completion_tokens != null ? 'запрос: '+u.completion_tokens+' ток.' : '');
+    const sessTokens = (u.session_completion_tokens!=null || u.session_prompt_tokens!=null)
+      ? 'сессия: '+(u.session_prompt_tokens||0)+'+'+(u.session_completion_tokens||0)+' ток.·' : '';
+    const metaText = [sec+' сек · '+$('#system').value, tps, reqTokens, sessTokens].filter(Boolean).join(' · ');
+    const metaDiv = document.createElement('div');
+    metaDiv.className = 'meta'; metaDiv.textContent = metaText;
+    thinking.appendChild(metaDiv);
     $('#status').textContent = 'Готово · ' + sec + ' сек';
-    if(d.session_dir && !window._sessionShown){
-      window._sessionShown = true;
-      $('#status').textContent += ' · лог: ' + d.session_dir;
-    }
+    if(u.session_dir && !window._sessionShown){ window._sessionShown=true; $('#status').textContent += ' · лог: ' + u.session_dir; }
   }catch(e){
+    progWrap.remove();
+    thinking.remove();
     addMsg('err', 'Ошибка: ' + e.message);
     $('#status').textContent = 'Ошибка';
   } finally {
