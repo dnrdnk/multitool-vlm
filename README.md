@@ -34,6 +34,34 @@ curl -L -O "https://hf-mirror.com/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main/mm
 Все доступные квантизации и сам репозиторий:
 https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF
 
+> **Про mmproj:** для работы с изображениями обязательно нужны **оба файла** —
+> текстовая модель и её визуальный проектор (`mmproj*`). Они образуют пару и
+> должны быть от одной модели. Запущенные только с текстовой моделью сервер
+> не сможет распознавать картинки.
+
+### Fallback: SmolVLM-500M-Instruct (макс. скорость)
+
+Лёгкая модель для слабых машин, если Qwen3-VL-2B медленная. Из официального
+репозитория `ggml-org/SmolVLM-500M-Instruct-GGUF`:
+
+```bash
+mkdir -p models && cd models
+
+# Текстовая модель Q8_0 (437 МБ)
+curl -L -O "https://hf-mirror.com/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/SmolVLM-500M-Instruct-Q8_0.gguf"
+
+# Визуальный проектор Q8_0 (109 МБ)
+curl -L -O "https://hf-mirror.com/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/mmproj-SmolVLM-500M-Instruct-Q8_0.gguf"
+```
+
+Квантизации и сам репозиторий:
+https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF
+
+**Скорость:** ~1.7k ток/с кодирование, очень быстрая генерация на CPU.
+**Ограничение:** менее точна, чем Qwen3-VL-2B (нет качественного OCR длинных
+текстов), лучше для простых описаний и распознавания. В интерфейсе выбирается
+через селектор модели.
+
 ## Запуск
 
 ```bash
