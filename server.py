@@ -19,7 +19,16 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
 MODELS_DIR = APP_DIR / "models"
-LLAMA_BIN = APP_DIR / "llama.cpp" / "build-cpu" / "bin" / "llama-server"
+if os.name == "nt":
+    # Windows portable-билд: llama-server.exe лежит рядом в ./llama/
+    _llama_candidates = [
+        APP_DIR / "llama" / "llama-server.exe",
+        APP_DIR / "llama.cpp" / "build" / "bin" / "Release" / "llama-server.exe",
+        APP_DIR / "llama.cpp" / "build-cpu" / "bin" / "llama-server.exe",
+    ]
+    LLAMA_BIN = next((p for p in _llama_candidates if p.is_file()), _llama_candidates[0])
+else:
+    LLAMA_BIN = APP_DIR / "llama.cpp" / "build-cpu" / "bin" / "llama-server"
 LLAMA_PORT = 8080
 APP_PORT = int(os.environ.get("VLM_APP_PORT", "8000"))
 HOST = "127.0.0.1"

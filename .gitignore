@@ -21,3 +21,5 @@ __pycache__/
 
 # Логи сессий (создаются при работе)
 /logs/
+/portable-win/
+/MultiTool-VLM-portable-win.zip
